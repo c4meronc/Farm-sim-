@@ -1,0 +1,1278 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Farm Prototype — Corners + Move Tool (v5)</title>
+  <style>
+    html,body{margin:0;height:100%;background:#78c850;font-family:system-ui,Arial;overflow:hidden}
+    #hud{position:fixed;top:8px;left:8px;background:#ffffffcc;padding:8px 10px;border-radius:12px;z-index:10;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+    #hud .btn{padding:6px 10px;border-radius:8px;border:1px solid #ccc;background:#fafafa;cursor:pointer}
+    #hud .btn:disabled{opacity:.6;cursor:not-allowed}
+    #stat{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+    #stat .pill{background:#eee;border-radius:999px;padding:2px 8px}
+    #energyBar{width:140px;height:10px;background:#ddd;border-radius:6px;overflow:hidden;display:inline-block;vertical-align:middle}
+    #energyFill{height:10px;background:#3db24f;width:0%}
+    canvas{display:block;margin:0}
+
+    #rightDock{position:fixed;right:12px;top:12px;z-index:11;display:flex;gap:8px}
+    .btn{padding:6px 10px;border-radius:8px;border:1px solid #ccc;background:#fafafa;cursor:pointer}
+    .btn:disabled{opacity:.6;cursor:not-allowed}
+
+    #panelShop,#panelQuests{
+      position:fixed;right:12px;top:60px;width:360px;background:#fff;border-radius:12px;
+      box-shadow:0 10px 24px rgba(0,0,0,0.2);padding:12px;z-index:12;display:none
+    }
+    #panelShop h3,#panelQuests h3{margin:0 0 8px 0}
+    .small{font-size:12px;color:#555}
+    .note{font-size:12px;color:#666}
+    .row{display:flex;gap:8px;align-items:center}
+    .seedRow,.buildRow{display:flex;justify-content:space-between;align-items:center;padding:8px;border-radius:8px;margin-bottom:6px;background:#f8f8f8}
+    .locked{opacity:0.55}
+
+    #toast{position:fixed;left:50%;transform:translateX(-50%);bottom:20px;background:#000;color:#fff;padding:10px 14px;border-radius:8px;display:none;z-index:20}
+  </style>
+</head>
+<body>
+  <!-- HUD -->
+  <div id="hud">
+    <div id="stat">
+      <span id="coins" class="pill">🪙 100</span>
+      <span id="xp" class="pill">⭐ 0</span>
+      <span id="lvl" class="pill">Lv 1</span>
+      <span class="pill">⚡
+        <span id="energyBar"><span id="energyFill"></span></span>
+        <span id="energyTxt">0/0</span>
+      </span>
+      <span id="fert" class="pill">🧪 0</span>
+      <span id="toolNow" class="pill">Tool: Plow</span>
+    </div>
+    <div>
+      <button class="btn" data-tool="plow">Plow</button>
+      <button class="btn" data-tool="water">Watering Can</button>
+      <button class="btn" data-tool="fertiliser">Fertiliser</button>
+      <button class="btn" data-tool="seed:turnip">Turnip</button>
+      <button class="btn" data-tool="seed:wheat">Wheat</button>
+      <button class="btn" data-tool="seed:strawberry">Strawberry</button>
+      <button class="btn" data-tool="harvest">Harvest</button>
+      <button class="btn" data-tool="move">Move (🐔/🏠)</button>
+      <button class="btn" id="reset">Reset Save</button>
+      <button class="btn" id="debugXP">+50 XP</button>
+    </div>
+  </div>
+
+  <!-- Right dock -->
+  <div id="rightDock">
+    <button id="btnShop" class="btn">Shop</button>
+    <button id="btnQuests" class="btn">Quests</button>
+    <button id="btnExpand" class="btn">Expand (+)</button>
+    <button class="btn" id="btnRecenter">Recenter</button>
+  </div>
+
+  <!-- Shop -->
+  <div id="panelShop">
+    <h3>🛒 Farm Shop</h3>
+
+    <h4>Seeds</h4>
+    <div id="seedList"></div>
+
+    <h4>Fertiliser</h4>
+    <div id="fertList"></div>
+
+    <h4>Buildings</h4>
+    <div id="buildList"></div>
+
+    <h4>Animals</h4>
+    <div id="animalList"></div>
+
+    <div class="note">Flow: Plow → (Fertilise) → Plant → Water once → Grow → Harvest. Coops are 2×2; chickens can be free-range or inside coops.</div>
+  </div>
+
+  <!-- Quests -->
+  <div id="panelQuests">
+    <h3>📜 Quest Board</h3>
+    <div id="questArea"></div>
+    <div class="small">Harvesting the requested crop advances progress automatically.</div>
+  </div>
+
+  <div id="toast"></div>
+  <canvas id="game"></canvas>
+
+<script>
+/* ======= Corners + Move Tool (v5) ======= */
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+
+/* HUD refs */
+const coinsEl = document.getElementById('coins');
+const xpEl = document.getElementById('xp');
+const lvlEl = document.getElementById('lvl');
+const energyFill = document.getElementById('energyFill');
+const energyTxt = document.getElementById('energyTxt');
+const fertEl = document.getElementById('fert');
+const toastEl = document.getElementById('toast');
+
+/* Panels & lists */
+const panelShop   = document.getElementById('panelShop');
+const seedList    = document.getElementById('seedList');
+const fertList    = document.getElementById('fertList');
+const buildList   = document.getElementById('buildList');
+const animalList  = document.getElementById('animalList');
+
+const panelQuests = document.getElementById('panelQuests');
+const questArea   = document.getElementById('questArea');
+
+let tool = 'plow';
+
+/* Crops */
+const CROPS = {
+  turnip:{id:'turnip',name:'Turnip',seedPrice:15,sellPrice:35,growMinutes:4,witherMinutes:6,xpOnHarvest:1, unlockLevel:1},
+  wheat:{id:'wheat',name:'Wheat',seedPrice:20,sellPrice:42,growMinutes:5,witherMinutes:8,xpOnHarvest:1, unlockLevel:2},
+  strawberry:{id:'strawberry',name:'Strawberry',seedPrice:30,sellPrice:70,growMinutes:7,witherMinutes:10,xpOnHarvest:2, unlockLevel:3}
+};
+
+/* Buildings / Animals */
+const BUILDINGS = {
+  coop: { id:'coop', name:'Chicken Coop (2×2)', cost:500, unlockLevel:2, cap:2, yieldMult:1.5, w:2, h:2 }
+};
+const CHICKEN_COST = 500;        // free-range or coop chicken
+const EGG_INTERVAL_MS = 30*1000; // base interval per chicken
+const EGG_SELL = 20;             // coins per egg
+const EGG_XP   = 1;              // xp per egg
+const COOP_EGG_CAP = 40;         // cap per coop
+const CHICKEN_EGG_CAP = 5;       // cap per free-range chicken
+
+/* Levels / Energy */
+const LEVEL_THRESHOLDS = [0,10,25,45,70,100,140,190,250,320];
+function levelFromXP(xp){ let lvl=1; for(let i=0;i<LEVEL_THRESHOLDS.length;i++) if(xp>=LEVEL_THRESHOLDS[i]) lvl=i+1; return Math.min(lvl,LEVEL_THRESHOLDS.length); }
+
+const ENERGY_COST = { plow:1, plant:2, harvest:1, water:1, fertilise:0 };
+const ENERGY_REGEN_MS = 30000; // 30s
+const BASE_MAX_ENERGY = 20;
+function maxEnergyForLevel(lvl){ return BASE_MAX_ENERGY + (lvl-1)*5; }
+
+/* Grid / Iso */
+let W=8, H=8, tileW=64, tileH=32, originX=0, originY=0;
+function tileToScreen(x,y){ return { x: originX + (x-y)*(tileW/2), y: originY + (x+y)*(tileH/2) }; }
+function screenToTile(sx,sy){
+  const dx=sx-originX, dy=sy-originY;
+  const x=Math.floor((dx/(tileW/2)+dy/(tileH/2))/2);
+  const y=Math.floor((dy/(tileH/2)-dx/(tileW/2))/2);
+  if(x<0||y<0||x>=W||y>=H) return null;
+  const p=tileToScreen(x,y); const rx=Math.abs(sx-p.x)/(tileW/2), ry=Math.abs(sy-p.y)/(tileH/2);
+  if(rx+ry>1.06) return null;
+  return {x,y};
+}
+function centerFarm(){
+  const cx=(W-1)/2, cy=(H-1)/2;
+  originX=(canvas.width/2)-((cx-cy)*(tileW/2));
+  originY=(canvas.height/2)-((cx+cy)*(tileH/2));
+}
+function resizeCanvas(){
+  const dpr=window.devicePixelRatio||1;
+  const cssW=window.innerWidth, cssH=window.innerHeight;
+  canvas.style.width=cssW+'px'; canvas.style.height=cssH+'px';
+  canvas.width=Math.floor(cssW*dpr); canvas.height=Math.floor(cssH*dpr);
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  centerFarm(); draw();
+}
+window.addEventListener('resize', resizeCanvas);
+
+/* Save / Load */
+const SAVE_KEY='fv1_corners_move_v5';
+let coins=10000000; // big gold for testing
+let xp=0, level=1;
+let energy=0, maxEnergy=maxEnergyForLevel(1), lastEnergyAt=Date.now();
+let fertiliserCharges=0;
+
+let grid=[]; // tiles: empty | plowed{fertilised?} | planted{...}
+let buildings=[];  // coop: {type:'coop', x,y,w:2,h:2, eggs, eggFrac, lastEggAt, chickens, cap, yieldMult}
+let chickens=[];   // free-range: {x,y,quad:0..3, eggs, eggFrac, lastEggAt}
+
+let expansions=0;
+
+/* Move state */
+let movingChicken = null; // {ref: chickenObj}
+let movingCoopIdx = -1;   // index in buildings
+
+/* Expansions */
+const MAX_EXPANSIONS=8;
+function expansionCost(n){ return 200 * Math.pow(2, n); }
+function expandFarm(){
+  if(expansions>=MAX_EXPANSIONS){ showToast('No more expansions available'); return; }
+  const cost=expansionCost(expansions);
+  if(coins<cost){ showToast('Need 🪙 '+cost); return; }
+  coins-=cost;
+  const newW=W+1, newH=H+1;
+  const newGrid=Array.from({length:newW*newH}, ()=>({kind:'empty'}));
+  for(let y=0;y<H;y++) for(let x=0;x<W;x++){ newGrid[y*newW + x] = grid[y*W + x]; }
+  W=newW; H=newH; grid=newGrid; expansions++;
+  centerFarm(); draw(); save(); showToast('Farm expanded! (+1 row & +1 column)');
+}
+
+/* Quests */
+let currentQuest=null;
+function randomQuest(){
+  const unlocked = Object.values(CROPS).filter(c=> level>=c.unlockLevel);
+  const def = unlocked[Math.floor(Math.random()*unlocked.length)];
+  const qty = 3 + Math.floor(level*0.7);
+  const rewardCoins = def.sellPrice * Math.ceil(qty*0.6) + 20;
+  const rewardXP = Math.ceil(qty*0.4);
+  return { cropId:def.id, qty, delivered:0, rewardCoins, rewardXP };
+}
+function questOnHarvest(cropId){ if(currentQuest && currentQuest.cropId===cropId && currentQuest.delivered<currentQuest.qty){ currentQuest.delivered++; if(currentQuest.delivered===currentQuest.qty) showToast('Quest ready to turn in!'); save(); } }
+function questTurnIn(){
+  if(!currentQuest) return;
+  if(currentQuest.delivered < currentQuest.qty){ showToast('Not enough yet!'); return; }
+  coins += currentQuest.rewardCoins; xp += currentQuest.rewardXP; onXPChanged();
+  showToast('Quest complete! +' + currentQuest.rewardCoins + ' coins, +' + currentQuest.rewardXP + ' XP');
+  currentQuest = null; buildQuestUI(); save(); draw();
+}
+
+// ---- Generic corner picking ----
+const CORNER_PICK_RADIUS = 16; // px around a corner hotspot
+
+// Return the screen point for an item's corner
+function cornerScreenPointFor(item){
+  const p = tileToScreen(item.x, item.y);
+  return cornerPositions(p)[item.quad];
+}
+
+// Providers return corner-anchored items on a (gx,gy) tile
+const cornerItemProviders = [];
+
+// Register provider for chickens (add more later: decorations, props, etc)
+cornerItemProviders.push(function provideChickens(gx, gy){
+  // map chickens[] to a unified item shape
+  return chickensOnTile(gx, gy).map(c => ({ type:'chicken', ref:c, x:c.x, y:c.y, quad:c.quad }));
+});
+
+// Find the nearest tile-corner to the cursor across a small neighborhood.
+// Returns { gx, gy, quad } or null if nothing nearby.
+function resolveNearestCorner(sx, sy) {
+  const ht = screenToTile(sx, sy);
+  if (!ht) return null;
+
+  let best = null, bd = Infinity;
+
+  // Search a 3x3 neighborhood around the hovered tile
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const gx = ht.x + dx, gy = ht.y + dy;
+      if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+      const p = tileToScreen(gx, gy);
+      const cs = cornerPositions(p);
+      for (let q = 0; q < 4; q++) {
+        const c = cs[q];
+        const d = (sx - c.x) * (sx - c.x) + (sy - c.y) * (sy - c.y);
+        if (d < bd) { bd = d; best = { gx, gy, quad: q }; }
+      }
+    }
+  }
+  return best;
+}
+
+// Utility: get ALL corner items on a tile from all providers
+function getCornerItems(gx, gy){
+  let out = [];
+  for (const prov of cornerItemProviders) out = out.concat(prov(gx, gy) || []);
+  return out;
+}
+
+/**
+ * Pick the closest corner-anchored item on this tile, within radius.
+ * @param {number} gx,gy  grid tile
+ * @param {number} sx,sy  screen coords of cursor
+ * @param {function} [filterFn] optional filter (item)=>bool
+ * @returns { {type, ref, x,y,quad} | null }
+ */
+function pickCornerItem(gx, gy, sx, sy, filterFn){
+  const items = getCornerItems(gx, gy).filter(it => !filterFn || filterFn(it));
+  if (!items.length) return null;
+
+  let best = null, bd = Infinity;
+  for (const it of items){
+    const q = cornerScreenPointFor(it);
+    const dx = sx - q.x, dy = sy - q.y;
+    const d = Math.hypot(dx, dy);
+    if (d <= CORNER_PICK_RADIUS && d < bd){
+      bd = d; best = it;
+    }
+  }
+  return best; // null if not close enough to any corner
+}
+
+/**
+ * Find a corner index to place something on this tile:
+ * - Prefer the corner nearest the cursor
+ * - Fallback to the first free corner if that one is occupied
+ * - Return null if all 4 are taken
+ */
+function findCornerForPlacement(gx, gy, sx, sy, occupiedQuads){
+  const p = tileToScreen(gx, gy);
+  let near = nearestCornerIndex(p, sx, sy);
+  if (!occupiedQuads.has(near)){
+    return near;
+  }
+  // fallback to any free
+  for (let q=0;q<4;q++){
+    if (!occupiedQuads.has(q)) return q;
+  }
+  return null;
+}
+
+/* Load */
+function load(){
+  const raw=localStorage.getItem(SAVE_KEY);
+  if(!raw){
+    grid=Array.from({length:W*H},()=>({kind:'empty'}));
+    xp=0; level=1; maxEnergy=maxEnergyForLevel(level); energy=maxEnergy; lastEnergyAt=Date.now();
+    expansions=0; currentQuest=null; fertiliserCharges=0; buildings=[]; chickens=[];
+    return;
+  }
+  try{
+    const s=JSON.parse(raw);
+    W=s.W??W; H=s.H??H; expansions=s.expansions??0;
+    coins=s.coins??coins; xp=s.xp??0; level=levelFromXP(xp);
+    maxEnergy=s.maxEnergy??maxEnergyForLevel(level);
+    energy=Math.min(s.energy??maxEnergy, maxEnergy);
+    lastEnergyAt=s.lastEnergyAt??Date.now();
+    currentQuest=s.currentQuest??null;
+    fertiliserCharges=s.fertilisersCharges??s.fertiliserCharges??0;
+
+    const now=Date.now();
+    const rawGrid = Array.isArray(s.grid)&&s.grid.length===W*H ? s.grid : Array.from({length:W*H},()=>({kind:'empty'}));
+    grid = rawGrid.map(t=>{
+      if(t.kind!=='planted') return t;
+      return {
+        kind:'planted',
+        cropId:t.cropId,
+        plantedAt: t.plantedAt ?? now,
+        startedAt: t.startedAt ?? null,
+        growthMs: t.growthMs ?? 0,
+        lastTickAt: t.lastTickAt ?? now,
+        maturedAt: t.maturedAt ?? null,
+        withered: !!t.withered,
+        fertilised: !!t.fertilised
+      };
+    });
+
+    buildings = Array.isArray(s.buildings)?s.buildings:[];
+    buildings.forEach(b=>{
+      if(b.type==='coop'){
+        b.w = 2; b.h = 2;
+        b.eggs = b.eggs ?? 0;
+        b.eggFrac = b.eggFrac ?? 0;
+        b.lastEggAt = b.lastEggAt ?? now;
+        b.chickens = b.chickens ?? 0;
+        b.cap = b.cap ?? BUILDINGS.coop.cap;
+        b.yieldMult = b.yieldMult ?? BUILDINGS.coop.yieldMult;
+      }
+    });
+    chickens = Array.isArray(s.chickens)?s.chickens:[];
+    chickens.forEach(c=>{
+      c.eggs = c.eggs ?? 0;
+      c.eggFrac = c.eggFrac ?? 0;
+      c.lastEggAt = c.lastEggAt ?? now;
+      c.quad = c.quad ?? 0;
+    });
+  }catch{
+    grid=Array.from({length:W*H},()=>({kind:'empty'}));
+    coins=10000000; xp=0; level=1; maxEnergy=maxEnergyForLevel(level); energy=maxEnergy; lastEnergyAt=Date.now();
+    expansions=0; currentQuest=null; fertiliserCharges=0; buildings=[]; chickens=[];
+  }
+}
+function save(){
+  localStorage.setItem(SAVE_KEY, JSON.stringify({
+    W,H,grid,coins,xp,maxEnergy,energy,lastEnergyAt,expansions,currentQuest,fertiliserCharges,buildings,chickens
+  }));
+}
+
+/* UI helpers */
+function setTool(t){
+  cancelMove();
+  tool=t;
+  const labelMap = {
+    'plow':'Plow','water':'Watering Can','fertiliser':'Fertiliser',
+    'harvest':'Harvest','build:coop':'Place Coop (2×2)',
+    'add:chicken':'Add Chicken → Coop','place:chicken':'Place Chicken (free-range)',
+    'move':'Move'
+  };
+  const toolNow=document.getElementById('toolNow');
+  if(toolNow) toolNow.textContent='Tool: '+(labelMap[t]||t);
+  highlightSelections();
+}
+function showToast(msg, ms){ if(ms==null)ms=1400; toastEl.textContent=msg; toastEl.style.display='block'; clearTimeout(showToast._t); showToast._t=setTimeout(()=>toastEl.style.display='none',ms); }
+function refreshHUD(){
+  coinsEl.textContent='🪙 '+coins;
+  xpEl.textContent='⭐ '+xp;
+  level=levelFromXP(xp);
+  lvlEl.textContent='Lv '+level;
+  fertEl.textContent='🧪 '+fertiliserCharges;
+  const pct = Math.max(0, Math.min(1, energy/maxEnergy))*100;
+  energyFill.style.width=pct+'%'; energyTxt.textContent=energy+'/'+maxEnergy;
+}
+
+/* Helpers for corners & move */
+function cornerPositions(p){
+  return [
+    {x:p.x,               y:p.y - tileH/2 + 8},  // top
+    {x:p.x + tileW/2 - 8, y:p.y},                // right
+    {x:p.x,               y:p.y + tileH/2 - 8},  // bottom
+    {x:p.x - tileW/2 + 8, y:p.y}                 // left
+  ];
+}
+function nearestCornerIndex(p, sx, sy){
+  const cs = cornerPositions(p);
+  let best=0, bd=Infinity;
+  for(let i=0;i<4;i++){
+    const dx=sx-cs[i].x, dy=sy-cs[i].y, d=dx*dx+dy*dy;
+    if(d<bd){ bd=d; best=i; }
+  }
+  return best;
+}
+
+// Find the nearest tile-corner to the cursor across a small neighborhood.
+// Returns { gx, gy, quad } or null if nothing nearby.
+function resolveNearestCorner(sx, sy) {
+  const ht = screenToTile(sx, sy);
+  if (!ht) return null;
+
+  let best = null, bd = Infinity;
+
+  // Search a 3x3 neighborhood around the hovered tile
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const gx = ht.x + dx, gy = ht.y + dy;
+      if (gx < 0 || gy < 0 || gx >= W || gy >= H) continue;
+      const p = tileToScreen(gx, gy);
+      const cs = cornerPositions(p);
+      for (let q = 0; q < 4; q++) {
+        const c = cs[q];
+        const d = (sx - c.x) * (sx - c.x) + (sy - c.y) * (sy - c.y);
+        if (d < bd) { bd = d; best = { gx, gy, quad: q }; }
+      }
+    }
+  }
+  return best;
+}
+
+
+/* Energy regen */
+function regenEnergy(){
+  const now=Date.now();
+  if(energy>=maxEnergy){ lastEnergyAt=now; return; }
+  const gained=Math.floor((now-lastEnergyAt)/ENERGY_REGEN_MS);
+  if(gained>0){ energy=Math.min(maxEnergy, energy+gained); lastEnergyAt=lastEnergyAt+gained*ENERGY_REGEN_MS; }
+}
+
+/* Drawing */
+let hoverTile=null;
+function drawBackground(){
+  ctx.fillStyle='#78c850'; ctx.fillRect(0,0,canvas.width,canvas.height);
+  ctx.strokeStyle='rgba(255,255,255,0.07)'; ctx.lineWidth=1;
+  const step=32;
+  for(let y=0;y<canvas.height;y+=step){ ctx.beginPath(); ctx.moveTo(0,y+0.5); ctx.lineTo(canvas.width,y+0.5); ctx.stroke(); }
+  for(let x=0;x<canvas.width;x+=step){ ctx.beginPath(); ctx.moveTo(x+0.5,0); ctx.lineTo(x+0.5,canvas.height); ctx.stroke(); }
+}
+function colorFor(t){
+  if(t.kind==='empty') return '#7bbf50';
+  if(t.kind==='plowed') return '#8b5a2b';
+  if(t.kind==='planted'){
+    if(t.withered) return '#555555';
+    if(isTileMature(t)) return '#44aa44';
+    return t.startedAt ? '#6cab3b' : '#83b86b';
+  }
+  return '#ffffff';
+}
+function buildingAt(gx,gy){
+  return buildings.find(b => gx >= b.x && gx < b.x + b.w &&
+                             gy >= b.y && gy < b.y + b.h) || null;
+}
+function anyBuildingOverlaps(x,y,w,h){
+  return buildings.some(b=> !(x+w<=b.x || b.x+b.w<=x || y+h<=b.y || b.y+b.h<=y) );
+}
+
+/* Corner math (true diamond corners, positions pulled inward a bit) */
+function cornerPositions(p){
+  return [
+    {x:p.x,             y:p.y - tileH/2 + 8},  // top
+    {x:p.x + tileW/2 - 8, y:p.y},              // right
+    {x:p.x,             y:p.y + tileH/2 - 8},  // bottom
+    {x:p.x - tileW/2 + 8, y:p.y}               // left
+  ];
+}
+
+function nearestCornerIndex(p, sx, sy){
+  const cs = cornerPositions(p);
+  let best=0, bd=1e9;
+  for(let i=0;i<4;i++){
+    const dx=sx-cs[i].x, dy=sy-cs[i].y;
+    const d=dx*dx+dy*dy;
+    if(d<bd){ bd=d; best=i; }
+  }
+  return best;
+}
+// Corner dots guide for precise selection/placement
+if ((tool === 'move' || tool === 'place:chicken') && hoverTile) {
+  const p = tileToScreen(hoverTile.x, hoverTile.y);
+  const cs = cornerPositions(p);
+  ctx.save();
+  // draw 4 anchor dots
+  for (const pt of cs) {
+    ctx.beginPath();
+    ctx.arc(pt.x, pt.y, 3, 0, Math.PI * 2);
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fill();
+  }
+  // show pick radius at the nearest corner (only in Move tool)
+  if (tool === 'move') {
+    const nearIdx = nearestCornerIndex(p, lastMouse.sx, lastMouse.sy);
+    const h = cs[nearIdx];
+    ctx.beginPath();
+    ctx.arc(h.x, h.y, CORNER_PICK_RADIUS, 0, Math.PI * 2);
+    ctx.strokeStyle = 'rgba(0,0,0,0.25)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+
+/* Draw coop */
+function drawCoop(b){
+  const p = tileToScreen(b.x, b.y);
+  // footprint tint
+  ctx.fillStyle='rgba(0,0,0,0.06)';
+  for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
+    const tp=tileToScreen(b.x+dx,b.y+dy);
+    ctx.beginPath();
+    ctx.moveTo(tp.x, tp.y - tileH/2);
+    ctx.lineTo(tp.x + tileW/2, tp.y);
+    ctx.lineTo(tp.x, tp.y + tileH/2);
+    ctx.lineTo(tp.x - tileW/2, tp.y);
+    ctx.closePath(); ctx.fill();
+  }
+  // coop body
+  ctx.fillStyle='#c58a3a';
+  ctx.fillRect(p.x-18, p.y-14, 36, 24);
+  ctx.fillStyle='#8d3a2a';
+  ctx.beginPath(); ctx.moveTo(p.x-22, p.y-14); ctx.lineTo(p.x, p.y-28); ctx.lineTo(p.x+22, p.y-14); ctx.closePath(); ctx.fill();
+
+  // chick pips
+  for(let i=0;i<b.chickens;i++){
+    ctx.fillStyle='#ffe28a';
+    ctx.beginPath(); ctx.arc(p.x - 10 + i*10, p.y-4, 4, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#a77e2a'; ctx.stroke();
+  }
+  // egg icon
+  if(b.eggs>0){
+    ctx.fillStyle='#fff';
+    ctx.beginPath(); ctx.arc(p.x+24, p.y-30, 7, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#666'; ctx.stroke();
+  }
+
+  // moving ghost
+  if(movingCoopIdx>=0 && buildings[movingCoopIdx]===b){
+    ctx.strokeStyle='#ffd54a'; ctx.lineWidth=2;
+    for(let dy=0;dy<2;dy++)for(let dx=0;dx<2;dx++){
+      const tp=tileToScreen(b.x+dx,b.y+dy);
+      ctx.strokeRect(tp.x-12, tp.y-12, 24, 24);
+    }
+  }
+}
+
+/* Draw chicken (at true corner positions) */
+function drawChicken(c){
+  const p = tileToScreen(c.x, c.y);
+  const cs = cornerPositions(p);
+  const q = cs[(c.quad||0)%4];
+  const cx = q.x, cy = q.y;
+
+  // dot
+  ctx.fillStyle='#ffe28a';
+  ctx.beginPath(); ctx.arc(cx, cy, 4, 0, Math.PI*2); ctx.fill();
+  ctx.strokeStyle='#a77e2a'; ctx.stroke();
+
+  // beak (toward tile center)
+  const ang = Math.atan2(p.y - cy, p.x - cx);
+  ctx.fillStyle='#e07a2a';
+  ctx.beginPath();
+  ctx.moveTo(cx + Math.cos(ang)*4, cy + Math.sin(ang)*4);
+  ctx.lineTo(cx + Math.cos(ang+0.2)*7, cy + Math.sin(ang+0.2)*7);
+  ctx.lineTo(cx + Math.cos(ang-0.2)*7, cy + Math.sin(ang-0.2)*7);
+  ctx.closePath(); ctx.fill();
+
+  // egg icon
+  if(c.eggs>0){
+    ctx.fillStyle='#fff';
+    ctx.beginPath(); ctx.arc(cx+8, cy-10, 5, 0, Math.PI*2); ctx.fill();
+    ctx.strokeStyle='#666'; ctx.stroke();
+  }
+}
+
+function draw(){
+  drawBackground();
+
+  // tiles & crops
+  for(let y=0;y<H;y++){
+    for(let x=0;x<W;x++){
+      const p=tileToScreen(x,y);
+      const state=grid[y*W+x];
+
+      // tile
+      ctx.beginPath();
+      ctx.moveTo(p.x, p.y - tileH/2);
+      ctx.lineTo(p.x + tileW/2, p.y);
+      ctx.lineTo(p.x, p.y + tileH/2);
+      ctx.lineTo(p.x - tileW/2, p.y);
+      ctx.closePath(); ctx.fillStyle=colorFor(state); ctx.fill();
+
+      const hovered=hoverTile && hoverTile.x===x && hoverTile.y===y;
+      ctx.strokeStyle=hovered?'#ffd54a':'#2b4a1f'; ctx.lineWidth=hovered?2:1.25; ctx.stroke();
+
+      // soil mark + fertilised pip
+      if(state.kind==='plowed'){
+        ctx.fillStyle='rgba(0,0,0,0.25)'; ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, Math.PI*2); ctx.fill();
+        if(state.fertilised){ ctx.fillStyle='#ff7f24'; ctx.beginPath(); ctx.arc(p.x + 10, p.y - 8, 4, 0, Math.PI*2); ctx.fill(); }
+      }
+
+      // planted growth bar + status pips
+      if(state.kind==='planted'){
+        const def=CROPS[state.cropId];
+        const prog=Math.max(0,Math.min(1,(state.growthMs||0)/(def.growMinutes*60000)));
+        const barW=tileW*0.42, bx=p.x-barW/2, by=p.y - tileH/2 - 6;
+        ctx.fillStyle='rgba(0,0,0,0.6)'; ctx.fillRect(bx,by,barW,4);
+        ctx.fillStyle='#ffdd33'; ctx.fillRect(bx,by,barW*prog,4);
+        if(!state.startedAt){ ctx.fillStyle='#3aa0ff'; ctx.beginPath(); ctx.arc(p.x, p.y-8, 5, 0, Math.PI*2); ctx.fill(); }
+        if(state.fertilised){ ctx.fillStyle='#ff7f24'; ctx.beginPath(); ctx.arc(p.x+10, p.y-8, 4, 0, Math.PI*2); ctx.fill(); }
+      }
+    }
+  }
+
+  // buildings then free chickens
+  buildings.forEach(drawCoop);
+  chickens.forEach(drawChicken);
+
+  refreshHUD();
+}
+
+/* Helpers */
+function isTileMature(t){
+  if(t.kind!=='planted') return false;
+  const def=CROPS[t.cropId];
+  return (t.growthMs||0) >= def.growMinutes*60000;
+}
+function chickensOnTile(x,y){ return chickens.filter(c=> c.x===x && c.y===y); }
+function buildingAt(gx,gy){
+  return buildings.find(b => gx >= b.x && gx < b.x + b.w &&
+                             gy >= b.y && gy < b.y + b.h) || null;
+}
+function tileIsEmptyForBuilding(x,y,w,h){
+  if(x<0||y<0||x+w>W||y+h>H) return false;
+  if(anyBuildingOverlaps(x,y,w,h)) return false;
+  for(let yy=y; yy<y+h; yy++){
+    for(let xx=x; xx<x+w; xx++){
+      const t=grid[yy*W+xx];
+      if(t.kind!=='empty') return false;
+      if(chickensOnTile(xx,yy).length>0) return false;
+    }
+  }
+  return true;
+}
+
+
+/* Find 2×2 top-left that contains (gx,gy) and is empty */
+function findCoopTopLeftForClick(gx,gy){
+  const cands = [{x:gx-1,y:gy-1},{x:gx,y:gy-1},{x:gx-1,y:gy},{x:gx,y:gy}];
+  for(const c of cands){
+    if(c.x<0||c.y<0) continue;
+    if(tileIsEmptyForBuilding(c.x,c.y,2,2)) return c;
+  }
+  return null;
+}
+
+/* Input (with drag-to-pan) */
+let lastMouse = { sx:0, sy:0 };
+let isDragging = false;
+let dragStart = { sx:0, sy:0, ox:0, oy:0 };
+let didDrag = false; // to suppress click after a drag
+
+canvas.addEventListener('mousedown', (ev)=>{
+  const r = canvas.getBoundingClientRect();
+  const sx = ev.clientX - r.left, sy = ev.clientY - r.top;
+  isDragging = true;
+  didDrag = false;
+  dragStart = { sx, sy, ox: originX, oy: originY };
+  canvas.style.cursor = 'grabbing';
+  ev.preventDefault();
+});
+
+canvas.addEventListener('mousemove', (ev)=>{
+  const r = canvas.getBoundingClientRect();
+  const sx = ev.clientX - r.left, sy = ev.clientY - r.top;
+  lastMouse = { sx, sy };
+
+  if (isDragging) {
+    // Pan the map
+    const dx = sx - dragStart.sx;
+    const dy = sy - dragStart.sy;
+    if (Math.abs(dx) > 2 || Math.abs(dy) > 2) didDrag = true;
+    originX = dragStart.ox + dx;
+    originY = dragStart.oy + dy;
+  }
+
+  // Update hover based on current origin
+  hoverTile = screenToTile(sx, sy);
+  draw();
+});
+
+function endDrag(){
+  isDragging = false;
+  canvas.style.cursor = '';
+}
+
+canvas.addEventListener('mouseup', endDrag);
+canvas.addEventListener('mouseleave', ()=>{
+  endDrag();
+  hoverTile = null;
+  draw();
+});
+
+// UPDATED CLICK HANDLER (corner-accurate + drag-suppressed)
+canvas.addEventListener('click', (ev) => {
+  if (didDrag) {            // if you just dragged, don't treat as a click action
+    didDrag = false;
+    return;
+  }
+
+  const r = canvas.getBoundingClientRect();
+  const sx = ev.clientX - r.left, sy = ev.clientY - r.top;
+
+  // 1) Fallback tile under mouse
+  let t = screenToTile(sx, sy);
+  if (!t) return;
+
+  // 2) Prefer the tile that owns the nearest *corner*
+  const rc = resolveNearestCorner(sx, sy);
+  if (rc) t = { x: rc.gx, y: rc.gy };
+
+  const idx = t.y * W + t.x;
+  handleTool(idx, t.x, t.y, sx, sy);
+  draw();
+  save();
+});
+
+window.addEventListener('keydown', (ev)=>{
+  if (ev.key === 'Escape') cancelMove();
+});
+
+// One copy only
+function cancelMove(){
+  if (movingChicken){ movingChicken = null; showToast('Move cancelled'); }
+  if (movingCoopIdx >= 0){ movingCoopIdx = -1; showToast('Move cancelled'); }
+}
+
+/* Top-bar buttons */
+document.getElementById('reset').onclick = () => {
+  localStorage.removeItem(SAVE_KEY);
+  location.reload();
+};
+document.getElementById('debugXP').onclick = () => {
+  xp += 50;
+  onXPChanged();
+  refreshHUD();
+  save();
+  showToast('+50 XP (debug)');
+};
+
+/* Actions */
+function spendEnergy(cost){
+  regenEnergy();
+  if (energy < cost){ showToast('Not enough energy!'); return false; }
+  energy -= cost;
+  return true;
+}
+
+/* === TOOLS HANDLER === */
+function handleTool(idx, gx, gy, sx, sy) {
+  const tile = grid[idx];
+  const bHere = buildingAt(gx, gy);
+
+  /* === MOVE TOOL (pick/drop) === */
+  if (tool === 'move') {
+
+    // ---- Drop a chicken ----
+    if (movingChicken) {
+
+      // Drop directly into a coop if you clicked one
+      if (bHere && bHere.type === 'coop') {
+        if (bHere.chickens >= bHere.cap) {
+          showToast('This coop is full');
+          return;
+        }
+        const i = chickens.indexOf(movingChicken.ref);
+        if (i >= 0) chickens.splice(i, 1); // remove free-range chicken
+        bHere.chickens += 1;
+        movingChicken = null;
+        showToast('Chicken moved into coop');
+        return;
+      }
+
+      // Drop as free-range on grass at nearest corner
+      if (grid[idx].kind !== 'empty') {
+        showToast('Can only place on empty grass');
+        return;
+      }
+
+      // Prefer hovered corner on this tile; else compute nearest
+      let nearDrop;
+      if (hoverTile && hoverTile.x === gx && hoverTile.y === gy && typeof hoverCornerIdx === 'number') {
+        nearDrop = hoverCornerIdx;
+      } else {
+        const pDrop = tileToScreen(gx, gy);
+        nearDrop = nearestCornerIndex(pDrop, sx, sy);
+      }
+
+      // Corner must be free
+      if (chickensOnTile(gx, gy).some(c => c.quad === nearDrop)) {
+        showToast('Corner occupied');
+        return;
+      }
+
+      // Apply new position
+      movingChicken.ref.x = gx;
+      movingChicken.ref.y = gy;
+      movingChicken.ref.quad = nearDrop;
+      movingChicken = null;
+      showToast('Chicken moved');
+      return;
+    }
+
+    // ---- Drop a coop ----
+    if (movingCoopIdx >= 0) {
+      if (!tileIsEmptyForBuilding(gx, gy, 2, 2)) {
+        showToast('Need empty 2×2 area (no animals/crops/buildings)');
+        return;
+      }
+      buildings[movingCoopIdx].x = gx;
+      buildings[movingCoopIdx].y = gy;
+      movingCoopIdx = -1;
+      showToast('Coop moved');
+      return;
+    }
+
+    // ---- Pick up (generic: choose specific corner item within radius) ----
+    const picked = pickCornerItem(gx, gy, sx, sy, it => it.type === 'chicken'); // requires your generic picker helper
+    if (picked) {
+      movingChicken = { ref: picked.ref };
+      showToast('Picked up chicken. Click a corner or a coop to place.');
+      return;
+    }
+
+    // Else try coop anywhere in its 2×2 footprint
+    if (bHere && bHere.type === 'coop') {
+      movingCoopIdx = buildings.indexOf(bHere);
+      showToast('Picked up coop. Click a 2×2 empty area to place.');
+      return;
+    }
+
+    showToast('Nothing to move here.');
+    return;
+  }
+
+  // === Place 2×2 Coop (click ANY of the 4 tiles you want to cover) ===
+  if (tool === 'build:coop') {
+    const b = BUILDINGS.coop;
+    if (level < b.unlockLevel) { showToast('Unlock at Level ' + b.unlockLevel); return; }
+    if (coins < b.cost)       { showToast('Need 🪙 ' + b.cost); return; }
+    const topLeft = findCoopTopLeftForClick(gx, gy);
+    if (!topLeft) { showToast('Need 2×2 empty grass with no animals or buildings'); return; }
+    coins -= b.cost;
+    buildings.push({
+      type:'coop', x:topLeft.x, y:topLeft.y, w:2, h:2,
+      eggs:0, eggFrac:0, lastEggAt:Date.now(),
+      chickens:0, cap:BUILDINGS.coop.cap, yieldMult:BUILDINGS.coop.yieldMult
+    });
+    showToast('Built a 2×2 Chicken Coop!');
+    return;
+  }
+
+  // ... keep the rest of your tools here (add:chicken, place:chicken, plow, water, fertiliser, harvest, seeds...) ...
+} // <-- end handleTool
+
+  // === Add chicken directly into a coop ===
+  if (tool === 'add:chicken') {
+    const coop = buildingAt(gx, gy);
+    if (!coop || coop.type !== 'coop') { showToast('Click a Coop to add a chicken'); return; }
+    if (coop.chickens >= coop.cap) { showToast('This coop is full (max ' + coop.cap + ')'); return; }
+    if (coins < CHICKEN_COST) { showToast('Need 🪙 ' + CHICKEN_COST); return; }
+    coins -= CHICKEN_COST;
+    coop.chickens += 1;
+    showToast('Chicken added to coop (' + coop.chickens + '/' + coop.cap + ')');
+    return;
+  }
+
+// === Place free-range chicken (snap to nearest corner) ===
+if (tool === 'place:chicken') {
+  if (coins < CHICKEN_COST) { showToast('Need 🪙 ' + CHICKEN_COST); return; }
+  if (bHere) { showToast('Can’t place on a building'); return; }
+  if (tile.kind !== 'empty') { showToast('Can only place on empty grass'); return; }
+
+ const list2 = chickensOnTile(gx, gy);
+if (list2.length >= 4) { showToast('Tile is full (4 chickens)'); return; }
+
+const occupied = new Set(list2.map(c => c.quad));
+
+// Prefer the corner you’re aiming at on THIS tile
+let preferred = hoverCornerIdx;
+// Safety: if hoverTile isn’t this tile (rare), recompute
+if (!hoverTile || hoverTile.x !== gx || hoverTile.y !== gy) {
+  const p = tileToScreen(gx, gy);
+  preferred = nearestCornerIndex(p, sx, sy);
+}
+
+let corner = preferred;
+if (corner == null || occupied.has(corner)) {
+  // fallback: first free
+  corner = [0,1,2,3].find(q => !occupied.has(q));
+}
+if (corner == null) { showToast('Tile corners full'); return; }
+
+coins -= CHICKEN_COST;
+chickens.push({ x:gx, y:gy, quad:corner, eggs:0, eggFrac:0, lastEggAt:Date.now() });
+showToast('Placed a chicken (free-range)');
+return;
+
+
+  // === Plow (blocked if chickens stand here) ===
+  if (tool === 'plow') {
+    if (bHere) { showToast('Building blocks this tile'); return; }
+    if (chickensOnTile(gx, gy).length > 0) { showToast('Chickens are in the way'); return; }
+    if (tile.kind === 'empty' && spendEnergy(ENERGY_COST.plow)) grid[idx] = { kind:'plowed' };
+    return;
+  }
+
+  // === Water once to start growth ===
+  if (tool === 'water') {
+    if (tile.kind === 'planted' && !tile.startedAt && spendEnergy(ENERGY_COST.water)) {
+      const now = Date.now();
+      grid[idx] = { ...tile, startedAt: now, lastTickAt: now };
+    }
+    return;
+  }
+
+  // === Fertilise soil (after plowing, before planting) ===
+  if (tool === 'fertiliser') {
+    if (tile.kind !== 'plowed') { showToast('Fertilise plowed soil'); return; }
+    if (fertiliserCharges <= 0) { showToast('No fertiliser. Buy in Shop.'); return; }
+    if (tile.fertilised) { showToast('Soil already fertilised'); return; }
+    fertiliserCharges -= 1;
+    grid[idx] = { ...tile, fertilised:true };
+    refreshHUD();
+    showToast('Soil fertilised (+50% harvest value)');
+    return;
+  }
+
+  // === Harvest crops OR collect eggs (coop or free chickens) ===
+  if (tool === 'harvest') {
+    // Coop eggs
+    if (bHere && bHere.type === 'coop') {
+      if (bHere.eggs > 0) {
+        const n = bHere.eggs;
+        coins += n * EGG_SELL;
+        xp += n * EGG_XP;
+        bHere.eggs = 0;
+        showToast('Collected ' + n + ' egg' + (n>1?'s':'') + ' from coop!');
+        onXPChanged();
+      } else {
+        showToast('No eggs yet');
+      }
+      return;
+    }
+    // Free-range eggs
+    const eggList = chickensOnTile(gx, gy).filter(c => c.eggs > 0);
+    if (eggList.length > 0) {
+      let n = eggList.reduce((a,c) => a + c.eggs, 0);
+      eggList.forEach(c => c.eggs = 0);
+      coins += n * EGG_SELL;
+      xp += n * EGG_XP;
+      showToast('Collected ' + n + ' egg' + (n>1?'s':'') + ' from chickens!');
+      onXPChanged();
+      return;
+    }
+    // Crops
+    if (tile.kind === 'planted' && !tile.withered && isTileMature(tile) && spendEnergy(ENERGY_COST.harvest)) {
+      const def = CROPS[tile.cropId];
+      const bonus = tile.fertilised ? 1.5 : 1.0;
+      coins += Math.round(def.sellPrice * bonus);
+      xp += def.xpOnHarvest;
+      questOnHarvest(tile.cropId);
+      onXPChanged();
+      grid[idx] = { kind:'empty' };
+    }
+    return;
+  }
+
+  // === Plant: carry fertilised flag from plowed soil ===
+  if (tool.startsWith('seed:')) {
+    if (bHere) { showToast('Building here'); return; }
+    const cropId = tool.split(':')[1];
+    const def = CROPS[cropId];
+    if (level < def.unlockLevel) { showToast('Unlock at Level ' + def.unlockLevel); return; }
+    if (coins < def.seedPrice) { showToast('Not enough coins!'); return; }
+
+    if (tile.kind === 'empty') {
+      if (!spendEnergy(ENERGY_COST.plow)) return;
+      grid[idx] = { kind:'plowed' };
+    }
+    const tnow = Date.now();
+    if ((grid[idx].kind === 'plowed' || (grid[idx].kind === 'planted' && grid[idx].withered)) && spendEnergy(ENERGY_COST.plant)) {
+      const wasFert = (grid[idx].kind === 'plowed' && !!grid[idx].fertilised);
+      coins -= def.seedPrice;
+      grid[idx] = {
+        kind:'planted', cropId, plantedAt: tnow,
+        startedAt: null, growthMs: 0, lastTickAt: tnow,
+        maturedAt: null, withered:false,
+        fertilised: wasFert
+      };
+    }
+    return;
+  }
+} // end handleTool
+
+
+/* Tick: crops + animals */
+function tick(){
+  regenEnergy();
+  const now=Date.now();
+
+  // Crops
+  for(let i=0;i<grid.length;i++){
+    const t=grid[i];
+    if(t.kind!=='planted' || t.withered) continue;
+    const def=CROPS[t.cropId];
+    let { growthMs=0, lastTickAt=now, startedAt=null, maturedAt=null } = t;
+
+    const dt = now - lastTickAt;
+    if(dt > 0){
+      if(startedAt){ growthMs += dt; }
+      const need = def.growMinutes*60000;
+      if(!maturedAt && growthMs >= need){ maturedAt = now; }
+      if(maturedAt && (now - maturedAt) >= def.witherMinutes*60000){ t.withered = true; }
+      lastTickAt = now;
+    }
+    grid[i] = { ...t, growthMs, lastTickAt, startedAt, maturedAt };
+  }
+
+  // Coops: eggs based on chickens × yieldMult
+  for(const b of buildings){
+    if(b.type!=='coop') continue;
+    const elapsed = now - (b.lastEggAt||now);
+    if(elapsed >= EGG_INTERVAL_MS && b.chickens>0){
+      const ticks = Math.floor(elapsed / EGG_INTERVAL_MS);
+      b.lastEggAt = (b.lastEggAt||now) + ticks*EGG_INTERVAL_MS;
+      const add = ticks * b.chickens * b.yieldMult;
+      b.eggFrac = (b.eggFrac||0) + add;
+      const whole = Math.floor(b.eggFrac);
+      if(whole>0){
+        b.eggs = Math.min(COOP_EGG_CAP, b.eggs + whole);
+        b.eggFrac -= whole;
+      }
+    }
+  }
+
+  // Free-range chickens: eggs at base rate
+  for(const c of chickens){
+    const elapsed = now - (c.lastEggAt||now);
+    if(elapsed >= EGG_INTERVAL_MS){
+      const ticks = Math.floor(elapsed / EGG_INTERVAL_MS);
+      c.lastEggAt = (c.lastEggAt||now) + ticks*EGG_INTERVAL_MS;
+      c.eggFrac = (c.eggFrac||0) + ticks; // 1 per tick
+      const whole = Math.floor(c.eggFrac);
+      if(whole>0){
+        c.eggs = Math.min(CHICKEN_EGG_CAP, c.eggs + whole);
+        c.eggFrac -= whole;
+      }
+    }
+  }
+
+  refreshHUD();
+}
+
+/* XP / Level-up */
+function onXPChanged(){
+  const old=level, now=levelFromXP(xp); level=now;
+  if(now>old){
+    maxEnergy=maxEnergyForLevel(now);
+    energy=Math.min(maxEnergy, energy+5);
+    showToast('Level Up! Lv '+now+' (+Max Energy)');
+  }
+}
+
+/* Shop (seeds + fertiliser + buildings + animals) */
+const btnShop=document.getElementById('btnShop');
+const btnQuests=document.getElementById('btnQuests');
+
+btnShop.onclick=()=>{ buildShop(); togglePanel(panelShop); };
+btnQuests.onclick=()=>{ buildQuestUI(); togglePanel(panelQuests); };
+
+function buildShop(){
+  // Seeds
+  seedList.innerHTML='';
+  Object.values(CROPS).forEach(def=>{
+    const row=document.createElement('div');
+    row.className='seedRow'+(level<def.unlockLevel?' locked':'');
+    row.innerHTML =
+      '<div><strong>'+def.name+'</strong> <span class="small">(Lv '+def.unlockLevel+')</span><br>'+
+      '<span class="small">Seed '+def.seedPrice+' • Sell '+def.sellPrice+' • '+def.growMinutes+'m</span></div>'+
+      '<div><button class="btn" '+(level<def.unlockLevel?'disabled':'')+' data-select="'+def.id+'">Select</button></div>';
+    seedList.appendChild(row);
+  });
+  seedList.querySelectorAll('button[data-select]').forEach(b=>{
+    b.onclick=()=>{ setTool('seed:'+b.getAttribute('data-select')); panelShop.style.display='none'; showToast('Selected '+b.getAttribute('data-select')); };
+  });
+
+  // Fertiliser
+  fertList.innerHTML='';
+  const invNote = document.createElement('div');
+  invNote.className='small';
+  invNote.textContent='You own: '+fertiliserCharges+' fertiliser';
+  fertList.appendChild(invNote);
+
+  const fertItems = [
+    {id:'fert1', name:'Fertiliser x1', cost:40, qty:1, unlockLevel:1},
+    {id:'fert5', name:'Fertiliser x5', cost:180, qty:5, unlockLevel:2}
+  ];
+  fertItems.forEach(it=>{
+    const row=document.createElement('div');
+    row.className='buildRow'+(level<it.unlockLevel?' locked':'');
+    row.innerHTML =
+      '<div><strong>'+it.name+'</strong> <span class="small">(Lv '+it.unlockLevel+')</span><br>'+
+      '<span class="small">+50% harvest value</span></div>'+
+      '<div><button class="btn" '+(level<it.unlockLevel?'disabled':'')+' data-buy="'+it.id+'">Buy ('+it.cost+')</button></div>';
+    fertList.appendChild(row);
+  });
+  fertList.querySelectorAll('button[data-buy]').forEach(b=>{
+    b.onclick=()=>{
+      const id=b.getAttribute('data-buy');
+      const it=(id==='fert1')?{cost:40,qty:1,lvl:1}:{cost:180,qty:5,lvl:2};
+      if(level < it.lvl){ showToast('Unlock at Level '+it.lvl); return; }
+      if(coins < it.cost){ showToast('Need 🪙 '+it.cost); return; }
+      coins -= it.cost; fertiliserCharges += it.qty; refreshHUD(); buildShop(); save();
+      showToast('Bought '+it.qty+' fertiliser');
+    };
+  });
+
+  // Buildings (2×2 Coop)
+  buildList.innerHTML='';
+  const b = BUILDINGS.coop;
+  const row=document.createElement('div');
+  row.className='buildRow'+(level<b.unlockLevel?' locked':'');
+  row.innerHTML =
+    '<div><strong>'+b.name+'</strong> <span class="small">(Lv '+b.unlockLevel+')</span><br>'+
+    '<span class="small">2×2 footprint • Holds up to '+b.cap+' chickens • Yield ×'+b.yieldMult.toFixed(2)+'</span></div>'+
+    '<div><button class="btn" '+(level<b.unlockLevel?'disabled':'')+' id="btnPlaceCoop">Place ('+b.cost+')</button></div>';
+  buildList.appendChild(row);
+  const btnPlace = document.getElementById('btnPlaceCoop');
+  if(btnPlace){
+    btnPlace.onclick=()=>{ setTool('build:coop'); panelShop.style.display='none'; showToast('Click any tile of the 2×2 area you want'); };
+  }
+
+  // Animals (Add Chicken disabled until a coop exists)
+  animalList.innerHTML='';
+  const coopCount = buildings.filter(b=>b.type==='coop').length;
+
+  const a1=document.createElement('div');
+  a1.className='buildRow';
+  a1.innerHTML =
+    '<div><strong>Free-range Chicken</strong><br><span class="small">Place on empty tile (corners)</span></div>'+
+    '<div><button class="btn" id="btnPlaceChicken">Place ('+CHICKEN_COST+')</button></div>';
+  animalList.appendChild(a1);
+  document.getElementById('btnPlaceChicken').onclick=()=>{ setTool('place:chicken'); panelShop.style.display='none'; showToast('Click grass (near a corner) to place a chicken'); };
+
+  const a2=document.createElement('div');
+  a2.className='buildRow'+(coopCount===0?' locked':'');
+  a2.innerHTML =
+    '<div><strong>Chicken → Coop</strong><br><span class="small">Buy & click a Coop to add (cap '+b.cap+')</span></div>'+
+    '<div><button class="btn" id="btnAddChicken" '+(coopCount===0?'disabled':'')+'>Add ('+CHICKEN_COST+')</button></div>';
+  animalList.appendChild(a2);
+  const btnAddChicken = document.getElementById('btnAddChicken');
+  btnAddChicken.onclick=()=>{ if(coopCount===0){ showToast('Build a Coop first (Shop → Buildings)'); return; } setTool('add:chicken'); panelShop.style.display='none'; showToast('Click a Coop to add a chicken'); };
+
+  highlightSelections();
+}
+function highlightSelections(){
+  seedList.querySelectorAll('button[data-select]').forEach(b=>{
+    const id=b.getAttribute('data-select');
+    b.style.outline=(tool==='seed:'+id)?'2px solid #3db24f':'none';
+  });
+}
+
+/* Panels & Quests UI */
+function togglePanel(p){ const open=p.style.display==='block'; document.querySelectorAll('#panelShop,#panelQuests').forEach(x=>x.style.display='none'); p.style.display=open?'none':'block'; }
+function buildQuestUI(){
+  questArea.innerHTML='';
+  if(!currentQuest){ currentQuest = randomQuest(); }
+  const def=CROPS[currentQuest.cropId];
+  const div=document.createElement('div');
+  div.className='seedRow';
+  div.innerHTML =
+    '<div><strong>Deliver '+currentQuest.qty+' × '+def.name+'</strong><br>'+
+    '<span class="small">Progress: '+currentQuest.delivered+' / '+currentQuest.qty+'</span><br>'+
+    '<span class="small">Reward: 🪙 '+currentQuest.rewardCoins+'  •  ⭐ '+currentQuest.rewardXP+'</span></div>'+
+    '<div class="row"><button id="btnReroll" class="btn">Reroll</button><button id="btnTurnIn" class="btn">Turn In</button></div>';
+  questArea.appendChild(div);
+  document.getElementById('btnReroll').onclick=()=>{ currentQuest=randomQuest(); buildQuestUI(); save(); };
+  document.getElementById('btnTurnIn').onclick=()=>{ questTurnIn(); };
+}
+
+/* Boot */
+const btnExpand=document.getElementById('btnExpand');
+btnExpand.onclick=()=>{
+  const cost = expansionCost(expansions);
+  btnExpand.textContent = 'Expand (+) — ' + cost;
+  expandFarm();
+  btnExpand.textContent = 'Expand (+) — ' + expansionCost(expansions);
+};
+btnExpand.textContent = 'Expand (+) — ' + expansionCost(expansions);
+
+// Recenter button
+const btnRecenter=document.createElement('button');
+btnRecenter.className='btn';
+btnRecenter.textContent='Recenter';
+document.getElementById('rightDock').appendChild(btnRecenter);
+btnRecenter.onclick=()=>{ centerFarm(); draw(); };
+
+// Tool buttons
+document.querySelectorAll('#hud button[data-tool]').forEach(btn=>{
+  btn.addEventListener('click', ()=> setTool(btn.getAttribute('data-tool')));
+});
+
+// Drag-to-pan setup
+let isDragging=false, dragStart={x:0,y:0}, originStart={x:0,y:0};
+canvas.addEventListener('mousedown',(ev)=>{
+  isDragging=true;
+  dragStart={x:ev.clientX,y:ev.clientY};
+  originStart={x:originX,y:originY};
+});
+window.addEventListener('mouseup',()=>{ isDragging=false; });
+window.addEventListener('mousemove',(ev)=>{
+  if(isDragging){
+    originX=originStart.x+(ev.clientX-dragStart.x);
+    originY=originStart.y+(ev.clientY-dragStart.y);
+    draw();
+  }
+});
+
+// Initialise game
+load();
+resizeCanvas();
+refreshHUD();
+buildShop();
+buildQuestUI();
+setTool('plow');
+setInterval(()=>{ tick(); draw(); save(); }, 1000);
+</script>
+</body>
+</html>
